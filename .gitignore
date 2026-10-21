@@ -1,0 +1,10 @@
+# Private - never publish
+.env
+
+# Raw app source (contains the real backend address)
+Onboarding-KYC-Nominee.html
+
+# Generated at server startup from the raw source
+index.html
+
+node_modules/
