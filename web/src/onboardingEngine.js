@@ -12,8 +12,8 @@ const Config = {
   //   Local mock server : 'http://localhost:5000/api'
   // Change this ONE value when the API moves. Do not use a leading "/api".
   apiBase: import.meta.env.VITE_API_BASE || '/api',
-  registrationFee: 500,
-  sharesDeposit:   200,
+  registrationFee: 150,
+  sharesDeposit:   0,
   sharesCost:      100,
   minShares:       5,
   devMode: false,
@@ -1181,8 +1181,7 @@ const UI = (() => {
       ['-95','Kiamutugu'],['-94','Kibirigwi'],['-93','Karumandi'],['-92','Kimunye'],
       ['-88','Kiangai'],['-86','Baricho'],['-87','Sagana'],['-85','Mwea'],['-84','Kagio'],
       ['-83','Kutus'],['-82','Nairobi'],['-81','Makutano'],['-80','Githure'],
-      ['-79','Ongata Rongai'],['-78','Ruai'],['-76','Kamwana'],['-75','Githumbi'],['-74','Kamakis'],
-	  ['-73','Riakiania']
+      ['-79','Ongata Rongai'],['-78','Ruai'],['-72','Karatina'], ['-73','Riakiania']
     ];
 
     const dependentSelect = (id, options, placeholder, disabled = false) => {
