@@ -1,0 +1,24 @@
+{
+  "name": "fortune-onboarding-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Fortune SACCO member onboarding app (React + Vite), with the legacy server, verification tests and certificate tooling.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 8025",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 8025",
+    "start": "node legacy/server.js",
+    "test": "node legacy/verify-resume.cjs && node legacy/verify-recovery.cjs",
+    "gen-cert": "node scripts/generate-cert.js",
+    "extract": "node scripts/extract-legacy.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "selfsigned": "^2.4.1",
+    "vite": "^5.4.14"
+  }
+}

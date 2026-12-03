@@ -8,8 +8,10 @@
  *   backend addresses stripped; API calls rewritten to the same-origin "/api").
  * - Proxies "/api/*" to the real backend configured in .env (BACKEND_URL),
  *   so the backend host/port is never visible to browsers.
- * - HTTPS on a fixed port (default 8025) using the self-signed cert in
- *   certs/, which keeps camera/liveness (secure context) working remotely.
+ * - HTTPS on a fixed port (default 8025) using the cert in certs/, which
+ *   keeps camera/liveness (secure context) working. Set HTTPS=false to serve
+ *   plain HTTP instead. A self-signed cert triggers the browser warning; use a
+ *   trusted certificate in production.
  *
  * Run:  npm start          (or: node server.js)
  * Certs: npm run gen-cert  (if certs/ is missing or expired)
@@ -17,7 +19,7 @@
  * Configuration (.env, never committed):
  *   PORT=8025
  *   BACKEND_URL=http://10.10.102.132:8087   (backend origin only, no /api path)
- *   RAW_APP=./Onboarding-KYC-Nominee.html   (optional)
+ *   RAW_APP=./Onboarding-KYC-Payment-Recovery.html   (optional)
  */
 
 const http = require('node:http');
@@ -40,12 +42,13 @@ function loadDotEnv(file) {
     if (!(m[1] in process.env)) process.env[m[1]] = val;
   }
 }
-loadDotEnv(path.join(__dirname, '.env'));
+loadDotEnv(path.join(__dirname, '..', '.env'));
 
 const PORT = parseInt(process.env.PORT || '8025', 10);
 const BACKEND_URL = (process.env.BACKEND_URL || '').replace(/\/+$/, '');
-const RAW_APP = path.resolve(__dirname, process.env.RAW_APP || 'Onboarding-KYC-Nominee.html');
+const RAW_APP = path.resolve(__dirname, process.env.RAW_APP || 'Onboarding-KYC-Resume.html');
 const INDEX_PATH = path.join(__dirname, 'index.html');
+const RAW_BASENAME = path.basename(RAW_APP).toLowerCase();
 
 if (!BACKEND_URL) {
   console.error('BACKEND_URL is not set. Create a .env file (see .env.example), e.g.');
@@ -61,9 +64,12 @@ try { new URL(BACKEND_URL); } catch (_) {
 function sanitizeApp(html) {
   let out = html;
   // Point every API call at the same-origin proxy instead of the raw backend.
-  out = out.replace(/apiBase:\s*'[^']*'/, "apiBase: '/api'");
-  // Scrub any leftover internal hosts (dev comments etc.).
-  out = out.replace(/https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost)(?::\d+)?(?:\/[^\s'"]*)?/g, '[removed]');
+  out = out.replace(/apiBase\s*:\s*['"][^'"]*['"]/, "apiBase: '/api'");
+  // Scrub leftover internal hosts from comments and leftover literals.
+  out = out.replace(/https?:\/\/(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|localhost)(?::\d+)?(?:\/[^\s'"]*)?/gi, '[removed]');
+  if (/10\.\d{1,3}\.\d{1,3}\.\d{1,3}|apiBase\s*:\s*['"]https?:/i.test(out)) {
+    console.warn('[warn] Sanitized page still looks like it contains a backend host. Review the raw HTML.');
+  }
   return out;
 }
 
@@ -143,6 +149,12 @@ function handler(req, res) {
     return proxy(req, res);
   }
 
+  const requested = path.posix.basename(pathname).toLowerCase();
+  if (requested === RAW_BASENAME || requested === 'verify-recovery.cjs' || requested === 'verify-resume.cjs' || requested === 'verify-payment-recovery.cjs') {
+    res.writeHead(404, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ error: 'Not found' }));
+  }
+
   if ((req.method === 'GET' || req.method === 'HEAD') && (pathname === '/' || pathname === '/index.html')) {
     const buf = Buffer.from(indexHtml, 'utf8');
     res.writeHead(200, {
@@ -166,20 +178,24 @@ function handler(req, res) {
 // --- startup -----------------------------------------------------------------
 indexHtml = buildIndexHtml();
 
-const certPath = path.join(__dirname, 'certs', 'server.crt');
-const keyPath = path.join(__dirname, 'certs', 'server.key');
+const certPath = path.join(__dirname, '..', 'certs', 'server.crt');
+const keyPath = path.join(__dirname, '..', 'certs', 'server.key');
 let server;
 let scheme;
 
-if (fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+const httpsDisabled = String(process.env.HTTPS || '').toLowerCase() === 'false';
+
+if (!httpsDisabled && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
   server = https.createServer(
     { cert: fs.readFileSync(certPath), key: fs.readFileSync(keyPath) },
     handler
   );
   scheme = 'https';
 } else {
-  console.warn('[warn] certs/server.crt or certs/server.key not found - serving plain HTTP.');
-  console.warn('[warn] Camera/liveness needs HTTPS or localhost. Generate certs: npm run gen-cert');
+  if (!httpsDisabled) {
+    console.warn('[warn] certs/server.crt or certs/server.key not found - serving plain HTTP.');
+    console.warn('[warn] Camera/liveness needs HTTPS or localhost. Generate certs: npm run gen-cert');
+  }
   server = http.createServer(handler);
   scheme = 'http';
 }

@@ -1,0 +1,9 @@
+# Private - never publish
+.env
+
+# Dependencies and build output
+node_modules
+dist
+
+# Generated at server startup from the raw legacy source
+legacy/index.html
