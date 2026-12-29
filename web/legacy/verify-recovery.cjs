@@ -3,7 +3,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const html = fs.readFileSync(__dirname+'/Onboarding-KYC-Resume.html','utf8');
 let script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map(m=>m[1]).join('\n');
-script = script.replace('return { init };','return { init, startOrResumePayment, sendNewStkPrompt, pollPaymentStatus, finalSubmit };');
+script = script.replace('return { init };','return { init, startOrResumePayment, sendNewStkPrompt, pollPaymentStatus, finalSubmit, submissionPreflight };');
 const storage = new Map();
 const fakeElement = {textContent:'',style:{},classList:{add(){},remove(){}},addEventListener(){}};
 const c = vm.createContext({console:{debug(){},info(){},warn(){},error(){}},crypto:require('node:crypto').webcrypto,
@@ -33,14 +33,23 @@ Config.draft.apiEnabled=false;
   await assert.rejects(App.pollPaymentStatus('test',0),e=>e.paymentTimeout===true&&!e.paymentFailed);
 
   // Completed payment + failed submission retains identifiers and offers retry.
+  // The payment was made under the previous KES 1,200 fee schedule; it must
+  // still be accepted now that the configured total is KES 650.
   Validate.step=()=>({ok:true,errors:{}});
   Object.assign(state,{step:11,checkoutRequestId:'checkout-1',paymentStatus:'COMPLETED',mpesaReceiptNumber:'RECEIPT1',
     paymentAmount:1200,fields:{shareCount:'5',phone:'0712345678'},files:{},sessionToken:'test',authRequired:false});
+  assert.equal(App.submissionPreflight(),true);
   Api.submit=async()=>{throw Error('SQL syntax error must not be displayed')};
   await App.finalSubmit();
   assert.equal(state.paymentStatus,'COMPLETED');assert.equal(state.checkoutRequestId,'checkout-1');
   assert.equal(state.submissionStatus,'RETRY_PENDING');assert.equal(state.mpesaReceiptNumber,'RECEIPT1');
   assert.ok(!messages.some(m=>/SQL syntax/.test(m)));
+
+  // Genuine underpayment is still blocked (e.g. shares increased after paying).
+  state.paymentAmount=500;state.submissionStatus=null;
+  assert.equal(App.submissionPreflight(),false);
+  assert.equal(state.submissionStatus,'NEEDS_CORRECTION');
+  state.paymentAmount=1200;state.submissionStatus='RETRY_PENDING';
 
   // Existing pending payment never sends another STK on timeout.
   let pushes=0;Api.stkPush=async()=>{pushes++;throw Error('Should not initiate')};

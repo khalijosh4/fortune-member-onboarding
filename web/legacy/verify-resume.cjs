@@ -7,8 +7,8 @@ const c=vm.createContext({console,crypto:require('node:crypto').webcrypto,Blob,F
  setTimeout:()=>1,clearTimeout(){},setInterval:()=>1,clearInterval(){},atob,
  sessionStorage:{getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
  document:{addEventListener(){},getElementById:()=>el,querySelectorAll:()=>[]},window:{scrollTo(){}},navigator:{},fetch:()=>{throw Error('Unexpected request')}});
-vm.runInContext(script,c);vm.runInContext('globalThis.test={Api,Store,Config,UI,Recovery}',c);
-const {Api,Store,Config,UI,Recovery}=c.test,s=Store.state;let success=0,created=0,uploads=0;
+vm.runInContext(script,c);vm.runInContext('globalThis.test={Api,Store,Config,UI,Recovery,Validate,backendEmploymentStatus}',c);
+const {Api,Store,Config,UI,Recovery,Validate,backendEmploymentStatus}=c.test,s=Store.state;let success=0,created=0,uploads=0;
 UI.renderStep=()=>{};UI.toast=()=>{};UI.renderSuccess=()=>{success++};
 const draft={draftId:'draft-1',appRef:'FNS-123456',currentStep:7,lastCompletedStep:6,fields:{phone:'0712345678',firstName:'Test',lastName:'Member',dob:'1990-01-01',idNumber:'123456789',__widget:{consentGiven:true,tcAccepted:true,nominees:[{name:'A',relationship:'Sibling'}],services:{mobileBanking:true}}},files:[],kyc:{iprsVerified:true},payment:{paymentStatus:'COMPLETED',paymentAmount:1200,checkoutRequestId:'checkout-1',mpesaReceiptNumber:'RECEIPT1'}};
 function authenticate(){Store.resetSession(false);Object.assign(s,{sessionToken:'jwt',channel:'phone',fields:{phone:'0712345678'},verified:true});}
@@ -34,6 +34,35 @@ function authenticate(){Store.resetSession(false);Object.assign(s,{sessionToken:
  authenticate();Api.resumeDraft=async()=>({...structuredClone(draft),files:[{kind:'selfie',contentType:'image/jpeg'}],kyc:{iprsVerified:true,documentVerified:true,captureVerified:true,captureMode:'BASIC',documentVerificationId:'DOC',livenessVerificationId:'CAP'}});
  Api.draftFile=async()=>new Blob(['original bytes'],{type:'image/jpeg'});
  await Recovery.restore('draft-1');assert.equal(await s.files.selfie.text(),'original bytes');assert.equal(s.selfieCaptured,true);assert.equal(s.livenessVerified,false);assert.equal(s.livenessVerificationId,'CAP');assert.equal(s.ocrMatches,true);
+ // A saved KYC record with verification references is trusted even when the
+ // backend does not repeat the boolean pass flags.
+ authenticate();Api.resumeDraft=async()=>({...structuredClone(draft),payment:null,kyc:{iprsVerified:true,documentVerificationId:'DOC',livenessVerificationId:'CAP'}});
+ await Recovery.restore('draft-1');assert.equal(s.ocrMatches,true);assert.equal(s.documentVerificationId,'DOC');assert.equal(s.livenessVerified,true);
+ // KYC references round-trip through the saved draft widget extras too, so a
+ // resume on another device can resubmit without repeating OCR/liveness.
+ authenticate();
+ Api.resumeDraft=async()=>{const d=structuredClone(draft);d.payment=null;d.kyc={iprsVerified:true};
+   d.fields.__widget={...(d.fields.__widget||{}),documentVerificationId:'DOC-W',livenessVerificationId:'CAP-W'};return d;};
+ await Recovery.restore('draft-1');
+ assert.equal(s.documentVerificationId,'DOC-W');assert.equal(s.livenessVerificationId,'CAP-W');
+ assert.equal(s.ocrMatches,true);assert.equal(s.livenessVerified,true);
+ let drafted=null;
+ Config.draft.apiEnabled=true;s.sessionToken='jwt';
+ Api.updateDraft=async(id,p)=>{drafted=p;return {draftId:'draft-1'}};Api.createDraft=Api.updateDraft;
+ assert.equal(await Store.saveDraft('TEST'),true);
+ assert.equal(drafted.fields.__widget.documentVerificationId,'DOC-W');
+ assert.equal(drafted.fields.__widget.livenessVerificationId,'CAP-W');
+ // Submission/resubmission must not re-run the ID OCR or liveness match once
+ // the Documents step has been completed; only the live step re-checks it.
+ const completedKyc={ocrMatches:null,documentVerificationId:null,livenessVerified:false,selfieCaptured:false,livenessVerificationId:null};
+ const docFiles={idFront:1,idBack:1,passport:1,signature:1};
+ assert.equal(Validate.step(10,{},false,docFiles,completedKyc).ok,false);
+ assert.equal(Validate.step(10,{},false,docFiles,completedKyc,{skipKycReverification:true}).ok,true);
+ // Occupation labels must map to the employment statuses the backend accepts.
+ assert.equal(backendEmploymentStatus('Self Employed/ Business Owner'),'Self-Employed');
+ assert.equal(backendEmploymentStatus('Casual / Contract'),'Contract');
+ assert.equal(backendEmploymentStatus('Retired'),'Retired');
+ assert.equal(backendEmploymentStatus('Engineer'),'Employed');
  // Already submitted application is shown, not submitted twice.
  authenticate();Api.resumeDraft=async()=>({...structuredClone(draft),submitted:true});await Recovery.restore('draft-1');assert.equal(success,1);assert.equal(s.submissionStatus,'SUBMITTED');
  // More than one owned draft requires explicit choice and blocks autosave.

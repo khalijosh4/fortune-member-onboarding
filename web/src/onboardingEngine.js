@@ -46,6 +46,18 @@ const Config = {
   ],
 };
 
+/* The backend's employmentStatus contract predates the Occupation list.
+   Map the richer occupation choices onto the four accepted values so a
+   "self employed / business owner" selection is not rejected as invalid. */
+function backendEmploymentStatus(value) {
+  const v = String(value || '').trim();
+  if (!v) return '';
+  if (/^retired$/i.test(v)) return 'Retired';
+  if (/^(casual\s*\/\s*contract|contract)$/i.test(v)) return 'Contract';
+  if (/self[\s-]*employed|business\s*owner/i.test(v)) return 'Self-Employed';
+  return 'Employed';
+}
+
 /* ── STATIC LOCATION MASTER DATA ─────────────────────────────
    Initial release uses the supplied Kenya master data.
    The UI is already structured so this can later be replaced
@@ -508,7 +520,11 @@ const Store = (() => {
       iprsVerifiedFingerprint: state.iprsVerifiedFingerprint,
       emailVerified: state.emailVerified,
       ocrStatus: state.ocrStatus === 'verified' ? 'needs-recheck' : state.ocrStatus,
-      // Security: trusted OCR/liveness pass state is never restored from browser storage.
+      // Keep only the opaque server-issued verification references so a
+      // same-tab refresh can resubmit them; the pass flags themselves are
+      // re-derived from these references and the backend still validates them.
+      documentVerificationId: state.documentVerificationId || null,
+      livenessVerificationId: state.livenessVerificationId || null,
       lastCompletedStep: state.lastCompletedStep, draftStatus: state.draftStatus,
       fields, services: state.services, selectedProducts: state.selectedProducts,
       standingOrder: state.standingOrder, paybillDetails: state.paybillDetails,
@@ -553,6 +569,17 @@ const Store = (() => {
     if (typeof d.tcAccepted === 'boolean') state.tcAccepted = d.tcAccepted;
     if (typeof d.emailVerified === 'boolean') state.emailVerified = d.emailVerified;
     if (d.ocrStatus) state.ocrStatus = d.ocrStatus;
+    // Restore the server-issued KYC references; their presence proves the
+    // verification already passed and lets resubmission send them back.
+    if (typeof d.documentVerificationId === 'string' && d.documentVerificationId) {
+      state.documentVerificationId = d.documentVerificationId;
+      state.ocrMatches = true;
+      state.ocrStatus = 'verified';
+    }
+    if (typeof d.livenessVerificationId === 'string' && d.livenessVerificationId) {
+      state.livenessVerificationId = d.livenessVerificationId;
+      if (!state.selfieCaptured) state.livenessVerified = true;
+    }
     if (d.appRef) state.appRef = d.appRef;
     if (d.draftId) state.draftId = d.draftId;
     if (d.channel) state.channel = d.channel;
@@ -612,7 +639,11 @@ const Store = (() => {
       fields: {...snapshot.fields, __widget: {
         nominees: snapshot.nominees, services: snapshot.services, selectedProducts: snapshot.selectedProducts,
         standingOrder: snapshot.standingOrder, paybillDetails: snapshot.paybillDetails,
-        consentGiven: snapshot.consentGiven, tcAccepted: snapshot.tcAccepted
+        consentGiven: snapshot.consentGiven, tcAccepted: snapshot.tcAccepted,
+        // Round-trip the opaque KYC references so a resume on another tab,
+        // browser or device can resubmit without repeating OCR/liveness.
+        documentVerificationId: snapshot.documentVerificationId,
+        livenessVerificationId: snapshot.livenessVerificationId
       }},
       services: snapshot.services, selectedProducts: snapshot.selectedProducts,
       standingOrder: snapshot.standingOrder, paybillDetails: snapshot.paybillDetails,
@@ -754,7 +785,7 @@ const Validate = (() => {
     return null;
   };
 
-  function step(id, fields, otpSent, stateFiles, state) {
+  function step(id, fields, otpSent, stateFiles, state, options) {
     const e = {};
     const f = n => (fields[n]||'').trim();
     const add = (n, err) => { if (err) e[n] = err; };
@@ -865,8 +896,14 @@ const Validate = (() => {
         if (!stateFiles || !stateFiles[fid]) e[fid] = 'Document is required';
       });
       if (!stateFiles || !stateFiles.signature) e['signature'] = 'Signature is required';
-      if (state.ocrMatches !== true || !state.documentVerificationId) e['idFront'] = 'National ID OCR must match the verified personal details before continuing.';
-      if ((!state.livenessVerified && !state.selfieCaptured) || !state.livenessVerificationId) e['liveness'] = 'Please complete the liveness (face) check before continuing.';
+      // Only verify the ID scan / liveness while the applicant is actively on
+      // the Documents step. Submission and resubmission must trust the KYC
+      // result already recorded on the application; the backend re-checks the
+      // stored evidence, so the user is never asked to repeat the match.
+      if (!options || options.skipKycReverification !== true) {
+        if (state.ocrMatches !== true || !state.documentVerificationId) e['idFront'] = 'National ID OCR must match the verified personal details before continuing.';
+        if ((!state.livenessVerified && !state.selfieCaptured) || !state.livenessVerificationId) e['liveness'] = 'Please complete the liveness (face) check before continuing.';
+      }
     }
     // Payment mobile number is optional. If supplied, it must be a valid Kenyan number.
     // When left blank, the verified mobile number from Step 1 is used automatically.
@@ -1587,6 +1624,11 @@ const UI = (() => {
         return `<span class="s-iprs-badge verified" style="margin-top:1rem;">✓ ID scan matches the details you entered</span>`;
       }
       if (state.ocrMatches === false) {
+        if (!state.ocrExtracted) {
+          return `<div style="margin-top:1rem;background:var(--s-error-bg);border:1px solid var(--s-error);border-radius:var(--s-r-md);padding:0.9rem 1rem;font-size:0.82rem;color:var(--s-error);">
+          <strong>We couldn't verify the saved ID scan.</strong> Re-upload the front of your National ID or retry the check.
+        </div>`;
+        }
         return `<div style="margin-top:1rem;background:var(--s-error-bg);border:1px solid var(--s-error);border-radius:var(--s-r-md);padding:0.9rem 1rem;font-size:0.82rem;color:var(--s-error);">
           <strong>Your ID scan doesn't fully match the details you entered.</strong> We read: Name <em>${escHtml(ext.fullNameGuess||'—')}</em>,
           ID <em>${escHtml(ext.idNumber||'—')}</em>, DOB <em>${escHtml(ext.dateOfBirth||'—')}</em>. Please check your details on the Personal step.
@@ -1646,8 +1688,12 @@ const UI = (() => {
     const paymentPhone = state.fields.paymentPhone || state.fields.phone || '';
 
     if (state.paymentStatus === 'COMPLETED') {
+      const paid = Number(state.paymentAmount);
+      const paidLine = Number.isFinite(paid) && paid > 0
+        ? `<p>Amount paid: <strong>KES ${paid.toLocaleString()}</strong></p>` : '';
       return `<div class="s-pay-summary" role="status"><h3>Payment received</h3>
         <p>We have your payment reference. Do not make another payment.</p>
+        ${paidLine}
         <p>Application reference: <strong>${escHtml(state.appRef)}</strong></p>
         <p>M-Pesa receipt: <strong>${escHtml(state.mpesaReceiptNumber || 'Awaiting confirmation')}</strong></p>
         <p>${escHtml(state.submissionMessage || 'Select Retry application submission to confirm payment with the server and submit your application.')}</p></div>`;
@@ -2901,6 +2947,10 @@ const Recovery = (() => {
         restored[item.kind]=new File([blob],item.kind+'.'+ext,{type:item.contentType});
       }
       const token=s.sessionToken,channel=s.channel,contact=s.fields[channel==='email'?'email':'phone'];
+      // Preserve verification references already cached in this tab in case
+      // the resume response omits them; they are only reused while IPRS is
+      // still valid, and the backend re-validates them on submission.
+      const cachedDocId=s.documentVerificationId,cachedLiveId=s.livenessVerificationId;
       Store.resetSession(false);
       const fields={...(d.fields||{})},extras=fields.__widget||{};delete fields.__widget;
       delete fields.otp;delete fields.emailOtp;
@@ -2917,11 +2967,20 @@ const Recovery = (() => {
       s.iprsStatus=k.iprsVerified?'verified':null;s.idValidationStatus=k.iprsVerified?'verified':'idle';
       const f=s.fields,fp=`${String(f.idNumber||'').trim()}|${f.dob||''}|${String(f.firstName||'').trim().toLowerCase()}|${String(f.lastName||'').trim().toLowerCase()}|${String(f.middleName||'').trim().toLowerCase()}`;
       s.idValidationFingerprint=k.iprsVerified?fp:null;s.iprsVerifiedFingerprint=k.iprsVerified?fp:null;
-      s.ocrMatches=k.documentVerified===true;s.ocrStatus=s.ocrMatches?'verified':'idle';
-      s.documentVerificationId=k.documentVerificationId||null;
-      s.livenessVerificationId=k.livenessVerificationId||null;
-      s.selfieCaptured=k.captureVerified===true&&k.captureMode==='BASIC';
-      s.livenessVerified=k.captureVerified===true&&k.captureMode!=='BASIC';
+      // A saved KYC record that carries a verification reference has already
+      // passed, even if the boolean flag is not repeated by the backend.
+      const serverDocId=k.documentVerificationId||d.documentVerificationId||extras.documentVerificationId;
+      const serverLiveId=k.livenessVerificationId||d.livenessVerificationId||extras.livenessVerificationId;
+      const canReuseCached=k.iprsVerified===true&&k.documentVerified!==false;
+      const docVerificationId=typeof serverDocId==='string'&&serverDocId?serverDocId:(canReuseCached&&cachedDocId?cachedDocId:null);
+      const liveVerificationId=typeof serverLiveId==='string'&&serverLiveId?serverLiveId:((k.iprsVerified===true&&k.captureVerified!==false)&&cachedLiveId?cachedLiveId:null);
+      const documentPassed=k.documentVerified===true||d.documentVerified===true||(k.documentVerified!==false&&!!docVerificationId);
+      const capturePassed=k.captureVerified===true||d.captureVerified===true||(k.captureVerified!==false&&!!liveVerificationId);
+      s.ocrMatches=documentPassed;s.ocrStatus=documentPassed?'verified':'idle';
+      s.documentVerificationId=docVerificationId;
+      s.livenessVerificationId=liveVerificationId;
+      s.selfieCaptured=capturePassed&&k.captureMode==='BASIC';
+      s.livenessVerified=capturePassed&&k.captureMode!=='BASIC';
       s.authRequired=false;s.resumeRequested=false;s.recoveryLookupPending=false;s.recoveryLoading=false;s.recoveryChoices=null;
       s.loading=false;s.step=Math.min(11,Math.max(2,Number(d.currentStep)||2));
       if(d.payment?.paymentStatus==='COMPLETED') {
@@ -3162,6 +3221,9 @@ const App = (() => {
     Object.keys(state.fields).forEach(k => {
       if (!SKIP.has(k)) payload[k] = state.fields[k] ?? '';
     });
+    // Send the backend's canonical employment status, not the raw occupation
+    // label shown in the newer Occupation step.
+    payload.employmentStatus       = backendEmploymentStatus(state.fields.employmentStatus);
     payload.appRef             = state.appRef;
     payload.mpesaReceiptNumber = state.mpesaReceiptNumber;
     payload.paymentAmount      = state.paymentAmount;
@@ -3332,7 +3394,10 @@ const App = (() => {
   function submissionPreflight() {
     // Preserve the required-field rules in the supplied widget.
     for (const step of [2,3,4,5,6,7,8,9,10]) {
-      const result = Validate.step(step, state.fields, state.otpSent, state.files, state);
+      // Submission must not re-run the National ID OCR / liveness match. That
+      // verification is completed once on the Documents step; re-checking it
+      // here forced paid applicants to re-verify on every resubmission.
+      const result = Validate.step(step, state.fields, state.otpSent, state.files, state, { skipKycReverification: true });
       if (!result.ok) {
         state.errors = result.errors; state.step = step; state.loading = false;
         if (state.paymentStatus === 'COMPLETED') {
@@ -3347,9 +3412,21 @@ const App = (() => {
       }
     }
     const total = Config.registrationFee + Config.sharesDeposit + (parseInt(state.fields.shareCount || Config.minShares,10) || Config.minShares) * Config.sharesCost;
-    if (state.paymentStatus === 'COMPLETED' && Number(state.paymentAmount) !== Number(total)) {
-      state.loading = false;
-      UI.toast('The current application total differs from the recorded payment. Restore the original share selection or contact support. Do not pay again.', 'warning'); return false;
+    // A completed payment stays valid when it covers the current total. Fees
+    // and share prices can change between attempts, so an application paid
+    // under an older, higher schedule (e.g. KES 1,200) must not be blocked
+    // just because today's configured total is lower (e.g. KES 650).
+    if (state.paymentStatus === 'COMPLETED') {
+      const paid = Number(state.paymentAmount);
+      const paidKnown = Number.isFinite(paid) && paid > 0;
+      if (paidKnown && paid < Number(total)) {
+        state.loading = false;
+        state.submissionStatus = 'NEEDS_CORRECTION';
+        state.submissionMessage = `Your recorded payment (KES ${paid.toLocaleString()}) is below the current total (KES ${total.toLocaleString()}). Do not pay again; contact support with your application reference so the balance can be reviewed.`;
+        Store.cacheDraft();
+        UI.toast(state.submissionMessage, 'warning');
+        return false;
+      }
     }
     return true;
   }
